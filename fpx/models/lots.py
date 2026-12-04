@@ -251,3 +251,13 @@ class CategoryLastLot:
     price: float
     offer_id: str
     owner_username: str
+@dataclass
+class CategoryLastLotModified:
+    """
+    Модификация класса CategoryLastLot без лишей мешуры по типу category_id и filtration.
+    Если не понравится - можешь переделать метод parse_lots в _orders.py, чтобы он парсил и id категории и фильтры возвращал.
+    Мне лень
+    """
+    price: float
+    offer_id: str
+    owner_username: str
