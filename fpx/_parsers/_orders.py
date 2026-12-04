@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from typing import Any
 
 from bs4 import BeautifulSoup, Tag
+
+from fpx.models.lots import CategoryLastLotModified
 
 from fpx.utils import errors as fpx_err
 from fpx.utils.dates import parse_funpay_datetime
@@ -154,6 +157,8 @@ class OrderParser(BaseParser):
                             cleaned = "".join(c for c in raw_text if c.isdigit() or c == ".")
                             lot_price = float(cleaned) if cleaned else 0.0
                         if f not in lowcoasters or lot_price < lowcoasters[f]["price"]:
+                            target_div = price_div or lot
+                            raw_text = target_div.get_text(strip=True)
                             username_el = lot.find("span", class_="pseudo-a") or lot.select_one(".media-user-name span")
                             owner_username = username_el.get_text(strip=True) if username_el else "Unknown"
                             url = cls._get_str_attr(lot, "href")
@@ -165,6 +170,74 @@ class OrderParser(BaseParser):
                                 "owner_username": owner_username,
                             }
                     except Exception:
+                        print(traceback.format_exc())
                         logger.debug("При парсинге конкретного лота в категории что-то пошло не так")
                         continue
+        debug = (lowcoasters.values())
         return list(lowcoasters.values())
+
+    @classmethod
+    def parse_all_lots_category_page(cls, html_content: str) -> list[dict[str, Any]]:
+        """Парсит https://funpay.com/lots/.../
+        Эта небольшая модификация метода parse_category_page с возможностью спарсить все лоты, которые есть на странице.
+        :returns
+         Возраващает только price, offer_id и owner_username (без filtration)
+        """
+        soup = BeautifulSoup(html_content, "html.parser")
+        lowcoasters: dict[str, dict[str, Any]] = {}
+        buttons = soup.select("div.lot-field-radio-box button")
+        if not buttons:
+            buttons = [btn for btn in soup.find_all("button") if btn.get("value") and btn.get("value") != "Все"]
+        filters = [
+            value.strip().lower() for btn in buttons if (value := cls._get_str_attr(btn, "value")) and value != "Все"
+        ]
+        lots = soup.select("a.tc-item:not(.offer-promo)")
+        if not lots:
+            lots = [
+                a
+                for a in soup.find_all("a", href=lambda h: h and "/lots/offers/" in h)
+                if "promo" not in "".join(cls._get_class_list(a)).lower()
+            ]
+        if not lots:
+            logger.debug("В категории не найдено лотов, возможно их просто нет или страница сломалась")
+            return []
+        return lots
+    @classmethod
+    def get_lots_by_filters(cls, lots: list[dict[str, Any]], filters: list[str]) -> list[str]:
+        """
+        Получает все лоты по выбранному списку фильтров
+        """
+        # просеивание по фильтрам сейчас работает слишком долго. Мб придумаешь аглоритм, для быстрого просиевания.
+        return [
+            lot for lot in lots
+            if all(f in str(lot) for f in filters)
+        ]
+    @classmethod
+    def parse_lots(cls, lots: list[str]) -> list[CategoryLastLotModified]:
+        """
+        Парсит список лотов из методов get_lots_by_filters и parse_all_lots_category_page в удобные объекты CategoryLastLot.
+        :return:
+            Список из объектов CategoryLastLot
+        """
+        parsed_lots_list = []
+        try:
+            for lot in lots:
+                # Парсинг цены
+                price_div = lot.find("div", class_="tc-price") or lot.find("div", attrs={"data-s": True})
+                lot_price = float(cls._get_str_attr(price_div, "data-s", "0")) if price_div else 0.0
+                if lot_price in (1.0, 0.0) or not price_div:
+                    target_div = price_div or lot
+                    raw_text = target_div.get_text(strip=True).replace(",", ".")
+                    cleaned = "".join(c for c in raw_text if c.isdigit() or c == ".")
+                    lot_price = float(cleaned) if cleaned else 0.0
+                # Парсинг ника продавца
+                username_el = lot.find("span", class_="pseudo-a") or lot.select_one(".media-user-name span")
+                owner_username = username_el.get_text(strip=True) if username_el else "Unknown"
+                # Парсим id лота
+                url = cls._get_str_attr(lot, "href")
+                offer_id = url.split("=")[-1] if "=" in url else url.rstrip("/").split("/")[-1]
+                parsed_lots_list.append(CategoryLastLotModified(lot_price, offer_id, owner_username))
+            return parsed_lots_list
+        except Exception:
+            # TODO: добавь сюда обработку исключений, логирование и т.д
+            ...
